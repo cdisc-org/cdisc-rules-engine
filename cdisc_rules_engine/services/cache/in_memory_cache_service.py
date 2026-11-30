@@ -8,7 +8,7 @@ from cdisc_rules_engine.interfaces import (
 from cdisc_rules_engine.models.dataset import DatasetInterface, PandasDataset
 from cachetools import LRUCache
 import psutil
-from multiprocessing import Lock
+from multiprocessing import Lock, RLock
 from cdisc_rules_engine.services import logger
 
 
@@ -37,7 +37,7 @@ class InMemoryCacheService(CacheServiceInterface):
 
     def __init__(self, max_size=None, **kwargs):
         self.max_size = max_size or psutil.virtual_memory().available * 0.25
-        self.cache_lock = Lock()
+        self.cache_lock = RLock()
         self.cache = LRUCache(maxsize=self.max_size, getsizeof=cust_asizeof)
         self.max_dataset_cache_size = psutil.virtual_memory().available * 0.5
         self.dataset_cache_lock = Lock()
@@ -68,7 +68,8 @@ class InMemoryCacheService(CacheServiceInterface):
             self.dataset_cache[cache_key] = data
 
     def get_dataset(self, cache_key):
-        cached = self.dataset_cache.get(cache_key)
+        with self.dataset_cache_lock:
+            cached = self.dataset_cache.get(cache_key)
         if type(cached) is PandasDataset:
             return PandasDataset(cached.data.copy(deep=False))
         return cached
@@ -87,7 +88,9 @@ class InMemoryCacheService(CacheServiceInterface):
             self.add(prefix + cache_key, item)
 
     def get(self, cache_key):
-        cached = self.cache.get(cache_key)
+        # An LRU lookup also updates the eviction order.
+        with self.cache_lock:
+            cached = self.cache.get(cache_key)
         if type(cached) is PandasDataset:
             return PandasDataset(cached.data.copy(deep=False))
         return cached
@@ -96,40 +99,37 @@ class InMemoryCacheService(CacheServiceInterface):
         return [self.get(key) for key in cache_keys]
 
     def get_all_by_prefix(self, prefix):
-        with self.cache_lock:
-            keys = [key for key in self.cache.keys() if key.startswith(prefix)]
-        return [self.get(key) for key in keys]
+        return list(self.filter_cache(prefix).values())
 
     def dataset_keys(self):
-        return self.dataset_cache.keys()
+        with self.dataset_cache_lock:
+            return list(self.dataset_cache)
 
     def filter_cache(self, prefix: str) -> dict:
         with self.cache_lock:
-            keys = [k for k in self.cache.keys() if k.startswith(prefix)]
-        return {k: self.get(k) for k in keys}
+            return {k: self.get(k) for k in self.cache if k.startswith(prefix)}
 
     def get_by_regex(self, regex: str) -> dict:
         regex = regex.replace("*", ".*")
         with self.cache_lock:
-            keys = [k for k in self.cache.keys() if re.search(regex, k)]
-        return {k: self.get(k) for k in keys}
+            return {k: self.get(k) for k in self.cache if re.search(regex, k)}
 
     def exists(self, cache_key):
-        return cache_key in self.cache
+        with self.cache_lock:
+            return cache_key in self.cache
 
     def clear(self, cache_key):
         with self.cache_lock:
             self.cache.pop(cache_key, "invalid")
 
     def clear_all(self, prefix: str = None):
-        if prefix:
-            keys_to_remove = [
-                key for key in self.cache.keys() if key.startswith(prefix)
-            ]
-            for key in keys_to_remove:
-                self.clear(key)
-        else:
-            self.cache = LRUCache(maxsize=self.max_size, getsizeof=cust_asizeof)
+        with self.cache_lock:
+            if prefix:
+                keys_to_remove = [key for key in self.cache if key.startswith(prefix)]
+                for key in keys_to_remove:
+                    self.clear(key)
+            else:
+                self.cache.clear()
 
     def add_all(self, data: dict):
         for key, val in data.items():
