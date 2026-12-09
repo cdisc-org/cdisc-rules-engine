@@ -696,9 +696,7 @@ def validate(  # noqa
         if not rules:
             rules = tuple()
 
-        validation_packages_directory = str(
-            Path(__file__).parent / "resources" / "validation_packages"
-        )
+        validation_packages_directory = os.path.join(cache, "validation_packages")
         found_validation_packages: list[dict[str, list]] = []
 
         for entry in os.scandir(validation_packages_directory):
