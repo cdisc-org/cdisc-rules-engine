@@ -1,10 +1,29 @@
+import codecs
+import os
 import pyreadstat
 
 from cdisc_rules_engine.services import logger
 from cdisc_rules_engine.config import config
+from cdisc_rules_engine.exceptions.custom_exceptions import InvalidDatasetFormat
 from cdisc_rules_engine.services.adam_variable_reader import AdamVariableReader
 from cdisc_rules_engine.constants import DEFAULT_ENCODING
-import os
+
+
+def normalize_pyreadstat_encoding(encoding: str) -> str:
+    """
+    Normalize Python encoding names/aliases to iconv-compatible names expected
+    by pyreadstat/ReadStat (e.g. 'latin-1' -> 'ISO-8859-1', 'utf_8' -> 'utf-8',
+    'windows_1252' -> 'cp1252').
+    """
+    if not encoding:
+        return DEFAULT_ENCODING
+    try:
+        canonical = codecs.lookup(encoding).name
+    except LookupError:
+        return encoding
+    if canonical.startswith("iso8859-"):
+        return "ISO-8859-" + canonical[len("iso8859-") :]
+    return canonical
 
 
 class DatasetXPTMetadataReader:
@@ -35,12 +54,7 @@ class DatasetXPTMetadataReader:
         """
         Extracts metadata from binary contents of .xpt file.
         """
-        encoding = self.encoding or DEFAULT_ENCODING
-        try:
-            dataset, metadata = pyreadstat.read_xport(
-                self._file_path, encoding=encoding, row_limit=self.row_limit
-            )
-        except (pyreadstat.ReadstatError, UnicodeDecodeError):
+        if os.path.getsize(self._file_path) == 0:
             return {
                 "variable_labels": [],
                 "variable_names": [],
@@ -55,6 +69,22 @@ class DatasetXPTMetadataReader:
                 "dataset_name": "",
                 "dataset_modification_date": "",
             }
+
+        encoding = self.encoding or DEFAULT_ENCODING
+        readstat_encoding = normalize_pyreadstat_encoding(encoding)
+        try:
+            dataset, metadata = pyreadstat.read_xport(
+                self._file_path, encoding=readstat_encoding, row_limit=self.row_limit
+            )
+        except (pyreadstat.ReadstatError, UnicodeDecodeError) as exc:
+            error_msg = (
+                f"Failed to read XPT file '{self._file_path}' with '{encoding}' "
+                f"encoding (resolved as '{readstat_encoding}'): {exc}. "
+                f"Please verify the file format or specify the correct encoding "
+                f"using the -e flag (e.g., -e cp1252 or -e latin-1)."
+            )
+            logger.error(error_msg)
+            raise InvalidDatasetFormat(error_msg) from exc
 
         self._first_record = self._extract_first_record(dataset)
         self._metadata_container = {
@@ -89,9 +119,12 @@ class DatasetXPTMetadataReader:
         return self._metadata_container
 
     def _extract_first_record(self, df):
+        encoding = self.encoding or DEFAULT_ENCODING
         try:
             return {
-                name: value.decode("utf-8") if isinstance(value, bytes) else str(value)
+                name: (
+                    value.decode(encoding) if isinstance(value, bytes) else str(value)
+                )
                 for name, value in df.iloc[0].items()
             }
         except IndexError:
@@ -99,7 +132,7 @@ class DatasetXPTMetadataReader:
         return None
 
     def _calculate_dataset_length(self):
-        encoding = self.encoding or DEFAULT_ENCODING
+        encoding = normalize_pyreadstat_encoding(self.encoding or DEFAULT_ENCODING)
         _, meta = pyreadstat.read_xport(
             self._file_path, encoding=encoding, metadataonly=True
         )
