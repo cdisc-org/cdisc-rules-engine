@@ -596,7 +596,7 @@ def load_custom_dotenv_from_data_options(_ctx, _param, value):
     "-vp",
     "--validation-packages",
     required=False,
-    help="Filter rules by one or more validation packages from resources/cache/handbook_packages.json. Can be specified multiple times",
+    help="Filter rules by one or more validation packages from resources/cache/validation_packages Can be specified multiple times",
     multiple=True,
 )
 @click.pass_context
@@ -1187,6 +1187,7 @@ def test_validate(filetype):
                     (),
                     None,
                     max_report_errors,
+                    None,
                     None,
                     None,
                     None,
