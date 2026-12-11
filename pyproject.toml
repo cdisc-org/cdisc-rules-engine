@@ -61,7 +61,6 @@ dev = [
 packages = { find = { exclude = [
     "tests",
     "scripts",
-    "TestRule",
     "cdisc_rule_tester",
 ] } }
 include-package-data = true
