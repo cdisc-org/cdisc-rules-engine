@@ -382,6 +382,27 @@ class RulesEngine:
         # Add conditions to rule for all variables if variables: all appears
         # in condition
         rule_copy = deepcopy(rule)
+        if dataset.empty:
+            rule_id = rule.get("core_id", "unknown")
+            reason = (
+                f"Dataset skipped - Dataset is empty after preprocessing and operations. "
+                f"rule id={rule_id}, dataset={dataset_metadata.name}"
+            )
+            logger.info(f"Skipped dataset {dataset_metadata.name}. Reason: {reason}")
+            error_obj = FailedValidationEntity(
+                dataset=dataset_metadata.name,
+                error=SkippedReason.EMPTY_DATASET.value,
+                message=reason,
+            )
+            return [
+                ValidationErrorContainer(
+                    status=ExecutionStatus.SKIPPED.value,
+                    message=reason,
+                    dataset=dataset_metadata.name,
+                    domain=dataset_metadata.domain or dataset_metadata.rdomain or "",
+                    errors=[error_obj],
+                ).to_representation()
+            ]
         updated_conditions = RuleProcessor.duplicate_conditions_for_all_targets(
             rule["conditions"], dataset.columns.to_list()
         )
@@ -647,11 +668,35 @@ class RulesEngine:
     def _collapse_to_study_result(self, results: dict) -> dict:
         """
         For study sensitivity rules, collapse all per-dataset results into a single
-        study-level result using the first non-skipped result as the representative.
+        study-level result prioritizing results with findings, then successful executions,
+        then execution errors, and lastly skipped datasets.
         """
-        for key, dataset_results in results.items():
+        candidates = []
+        for dataset_results in results.values():
             for result in dataset_results:
-                if result.get("executionStatus") != ExecutionStatus.SKIPPED.value:
-                    return {"study": [result]}
-        first_key = next(iter(results))
-        return {"study": results[first_key]}
+                candidates.append(result)
+        if not candidates:
+            first_key = next(iter(results))
+            return {"study": results[first_key]}
+
+        # Priority 1: Results with reported issues / conformance findings
+        for res in candidates:
+            status = res.get("executionStatus")
+            errors = res.get("errors", [])
+            if status == ExecutionStatus.ISSUE_REPORTED.value or (
+                status == ExecutionStatus.SUCCESS.value and errors
+            ):
+                return {"study": [res]}
+
+        # Priority 2: Clean success
+        for res in candidates:
+            if res.get("executionStatus") == ExecutionStatus.SUCCESS.value:
+                return {"study": [res]}
+
+        # Priority 3: Non-skipped (e.g. execution error)
+        for res in candidates:
+            if res.get("executionStatus") != ExecutionStatus.SKIPPED.value:
+                return {"study": [res]}
+
+        # Priority 4: Default to first candidate
+        return {"study": [candidates[0]]}

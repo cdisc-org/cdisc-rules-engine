@@ -1,3 +1,4 @@
+import pandas as pd
 from cdisc_rules_engine.dataset_builders.base_dataset_builder import BaseDatasetBuilder
 
 
@@ -40,8 +41,14 @@ class ContentsDefineDatasetBuilder(BaseDatasetBuilder):
         # Build define xml dataframe
         define = self.get_define_xml_item_group_metadata_for_dataset(dataset_metadata)
         # Horizontally concat the data frames
-        filled = self.dataset_implementation.from_records(
-            [dataset_metadata | define] * data_contents_df.length
-        )
+        meta_dict = dataset_metadata | define
+        if data_contents_df.length == 0:
+            filled = self.dataset_implementation(
+                pd.DataFrame(columns=list(meta_dict.keys()))
+            )
+        else:
+            filled = self.dataset_implementation.from_records(
+                [meta_dict] * data_contents_df.length
+            )
         concat = data_contents_df.concat(filled, axis=1)
         return concat

@@ -41,8 +41,8 @@ def convert_dataclass_to_superclass[T](instance: object, superclass: type[T]) ->
 
 def get_execution_status(results):
     """
-    If any result has an execution error, return execution error
-    Else if any result has an issue reported, return issue reported
+    If any result has an issue reported, return issue reported
+    Else if any result has an execution error, return execution error
     Else if any result is successful, return issue successful
     Else, result should have all skips, return issue skipped
     """
@@ -87,10 +87,10 @@ def get_execution_status(results):
         + len(status[ExecutionStatus.SKIPPED])
     ):
         return ExecutionStatus.UNKNOWN_STATUS.value
-    elif status[ExecutionStatus.EXECUTION_ERROR]:
-        return ExecutionStatus.EXECUTION_ERROR.value
     elif status[ExecutionStatus.ISSUE_REPORTED]:
         return ExecutionStatus.ISSUE_REPORTED.value
+    elif status[ExecutionStatus.EXECUTION_ERROR]:
+        return ExecutionStatus.EXECUTION_ERROR.value
     elif status[ExecutionStatus.SUCCESS]:
         return ExecutionStatus.SUCCESS.value
     elif status[ExecutionStatus.SKIPPED]:

@@ -1,3 +1,4 @@
+import pandas as pd
 from pandas import Series
 from cdisc_rules_engine.dataset_builders.values_dataset_builder import (
     ValuesDatasetBuilder,
@@ -34,9 +35,22 @@ class ContentsDefineVLMDatasetBuilder(ValuesDatasetBuilder):
         data_contents_long_df: DatasetInterface = ValuesDatasetBuilder.build(self)
 
         # get Define XML VLM for domain
-        vlm_df: DatasetInterface = self.dataset_implementation.from_records(
-            self.get_define_xml_value_level_metadata()
-        )
+        vlm_records = self.get_define_xml_value_level_metadata()
+        if vlm_records is None or len(vlm_records) == 0 or data_contents_df.empty:
+            cols = [
+                "row_number",
+                "variable_name",
+                "variable_value",
+                "variable_value_length",
+                "define_variable_name",
+                "define_vlm_name",
+            ]
+            if vlm_records is not None and len(vlm_records) > 0:
+                vlm_cols = [c for c in vlm_records[0].keys() if c != "filter"]
+                cols = list(dict.fromkeys(cols + vlm_cols))
+            return self.dataset_implementation(pd.DataFrame(columns=cols))
+
+        vlm_df: DatasetInterface = self.dataset_implementation.from_records(vlm_records)
 
         # merge dataset contents with define variable metadata
         # LUT columns: row_number, define_variable_name, define_vlm_name

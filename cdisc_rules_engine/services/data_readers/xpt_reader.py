@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import pandas as pd
+import pyreadstat
 from cdisc_rules_engine.models.dataset import PandasDataset
 import tempfile
 
@@ -14,6 +15,18 @@ class XPTReader(DataReaderInterface):
     def _read_sas(self, source, **kwargs):
         try:
             return pd.read_sas(source, encoding=self.encoding, **kwargs)
+        except StopIteration:
+            # 0-row XPT file causes pandas sas_xport reader to raise StopIteration.
+            # Use pyreadstat to gracefully extract the 0-row DataFrame with columns intact.
+            try:
+                if isinstance(source, BytesIO):
+                    source.seek(0)
+                    df, _ = pyreadstat.read_xport(source, encoding=self.encoding)
+                else:
+                    df, _ = pyreadstat.read_xport(str(source), encoding=self.encoding)
+                return df
+            except Exception:
+                return pd.DataFrame()
         except ValueError as exc:
             message = str(exc)
             if "Header record is not an XPORT file" in message:
@@ -34,6 +47,10 @@ class XPTReader(DataReaderInterface):
     def to_parquet(self, file_path: str) -> tuple[int, str]:
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".parquet")
         dataset = self._read_sas(file_path, chunksize=20000)
+        if isinstance(dataset, pd.DataFrame):
+            dataset = self._format_floats(dataset)
+            dataset.to_parquet(temp_file.name, engine="fastparquet")
+            return len(dataset), temp_file.name
         created = False
         num_rows = 0
         for chunk in dataset:

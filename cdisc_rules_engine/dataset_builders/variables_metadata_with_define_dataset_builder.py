@@ -1,5 +1,5 @@
+import pandas as pd
 from cdisc_rules_engine.dataset_builders.base_dataset_builder import BaseDatasetBuilder
-from typing import List
 from cdisc_rules_engine.models.dataset import DatasetInterface
 
 
@@ -33,14 +33,19 @@ class VariablesMetadataWithDefineDatasetBuilder(BaseDatasetBuilder):
         define_variable_has_method
         """
         # get Define XML metadata for domain and use it as a rule comparator
-        variable_metadata: List[dict] = self.get_define_xml_variables_metadata()
+        variable_metadata = self.get_define_xml_variables_metadata()
         # get dataset metadata and execute the rule
         content_metadata: DatasetInterface = self.data_service.get_variables_metadata(
             dataset_name=self.dataset_metadata.name
         )
-        define_metadata: DatasetInterface = self.dataset_implementation.from_records(
-            variable_metadata
-        )
+        if variable_metadata is None or len(variable_metadata) == 0:
+            define_metadata = self.dataset_implementation(
+                pd.DataFrame(columns=["define_variable_name"])
+            )
+        else:
+            define_metadata: DatasetInterface = (
+                self.dataset_implementation.from_records(variable_metadata)
+            )
         return content_metadata.merge(
             define_metadata.data,
             left_on="variable_name",

@@ -1,7 +1,7 @@
+import pandas as pd
 from cdisc_rules_engine.dataset_builders.values_dataset_builder import (
     ValuesDatasetBuilder,
 )
-from typing import List
 
 
 class ContentsDefineVariablesDatasetBuilder(ValuesDatasetBuilder):
@@ -24,10 +24,15 @@ class ContentsDefineVariablesDatasetBuilder(ValuesDatasetBuilder):
         # get dataset contents and convert it from wide to long
         data_contents_long_df = ValuesDatasetBuilder.build(self)
         # get Define XML variable metadata for domain
-        variables_metadata: List[dict] = self.get_define_xml_variables_metadata()
-        variables_metadata_df = self.dataset_implementation.from_records(
-            variables_metadata
-        )
+        variables_metadata = self.get_define_xml_variables_metadata()
+        if len(variables_metadata) == 0:
+            variables_metadata_df = self.dataset_implementation(
+                pd.DataFrame(columns=["define_variable_name"])
+            )
+        else:
+            variables_metadata_df = self.dataset_implementation.from_records(
+                variables_metadata
+            )
         # merge dataset contents with define variable metadata
         merged = data_contents_long_df.merge(
             variables_metadata_df.data,

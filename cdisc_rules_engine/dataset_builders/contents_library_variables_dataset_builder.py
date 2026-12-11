@@ -23,6 +23,8 @@ class ContentsLibraryVariablesDatasetBuilder(ValuesDatasetBuilder):
         # get dataset contents and convert it from wide to long
         data_contents_long_df = ValuesDatasetBuilder.build(self)
         variables_metadata = self.get_library_variables_metadata()
+        if "library_variable_name" not in variables_metadata:
+            variables_metadata.data["library_variable_name"] = []
         # merge dataset contents with library variable metadata
         merged = data_contents_long_df.merge(
             variables_metadata.data,
