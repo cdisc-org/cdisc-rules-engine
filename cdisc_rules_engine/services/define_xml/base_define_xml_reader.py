@@ -131,6 +131,33 @@ class BaseDefineXMLReader(ABC):
                 )
                 del elem.attrib[k]
 
+        # Remove empty <TranslatedText/> elements (odmlib requires non-empty _content)
+        # and prune any parent <Description> left empty as a result.
+        for parent in root.iter():
+            to_remove = []
+            for child in list(parent):
+                local_name = child.tag.rsplit("}", 1)[-1]
+                if local_name == "TranslatedText" and not (
+                    child.text and not child.text.isspace()
+                ):
+                    to_remove.append(child)
+            for child in to_remove:
+                logger.info(
+                    f"Removing empty '{child.tag}' element to prevent OdmlibRequiredAttributeError"
+                )
+                parent.remove(child)
+
+        for parent in root.iter():
+            empty_descs = [
+                child
+                for child in list(parent)
+                if child.tag.rsplit("}", 1)[-1] == "Description"
+                and len(child) == 0
+                and not (child.text and not child.text.isspace())
+            ]
+            for child in empty_descs:
+                parent.remove(child)
+
     @classmethod
     def clean_empty_attributes(cls, root) -> None:
         """Public alias for _clean_empty_attributes."""
