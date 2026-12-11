@@ -81,7 +81,8 @@ class DefineXMLReaderFactory:
 
         reader = reader_class(cache_service_obj, study_id, data_bundle_id)
         reader._original_define_version = original_version
-        reader._odm_loader.load_odm_string(content)
+        doc_root = reader._odm_loader.load_odm_string(content)
+        reader._clean_empty_attributes(doc_root)
         return reader
 
     @classmethod

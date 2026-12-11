@@ -83,6 +83,58 @@ class BaseDefineXMLReader(ABC):
         self.cache_service = cache_service_obj
         self.study_id = study_id
         self.data_bundle_id = data_bundle_id
+        self._wrap_loader()
+
+    def _wrap_loader(self) -> None:
+        """
+        Wrap odmlib loader methods to sanitize parsed XML trees by stripping
+        empty attributes that would otherwise cause OdmlibTypeError.
+        """
+        orig_load = self._odm_loader.load_odm_string
+        orig_open = self._odm_loader.open_odm_document
+
+        def load_odm_string_with_clean(odm_string: str):
+            doc_root = orig_load(odm_string)
+            self._clean_empty_attributes(doc_root)
+            return doc_root
+
+        def open_odm_document_with_clean(filename: str):
+            doc_root = orig_open(filename)
+            self._clean_empty_attributes(doc_root)
+            return doc_root
+
+        self._odm_loader.load_odm_string = load_odm_string_with_clean
+        self._odm_loader.open_odm_document = open_odm_document_with_clean
+
+    @staticmethod
+    def _clean_empty_attributes(root) -> None:
+        """
+        Remove empty or whitespace-only attributes (e.g. attr="" or attr="   ")
+        from XML elements in the parsed document tree.
+
+        Clinical metadata tools occasionally export optional Define-XML attributes
+        as empty strings (e.g. IsReferenceData=""), which causes odmlib's strict
+        typed descriptors to raise OdmlibTypeError. Stripping empty attributes
+        allows odmlib to treat them as omitted/optional default (None).
+        """
+        if root is None or not hasattr(root, "iter"):
+            return
+        for elem in root.iter():
+            empty_attrs = [
+                k
+                for k, v in elem.attrib.items()
+                if v == "" or (isinstance(v, str) and not v.strip())
+            ]
+            for k in empty_attrs:
+                logger.info(
+                    f"Removing empty attribute '{k}' from element '{elem.tag}' to prevent OdmlibTypeError"
+                )
+                del elem.attrib[k]
+
+    @classmethod
+    def clean_empty_attributes(cls, root) -> None:
+        """Public alias for _clean_empty_attributes."""
+        cls._clean_empty_attributes(root)
 
     @cache
     def get_item_def_map(self) -> dict:
@@ -136,7 +188,7 @@ class BaseDefineXMLReader(ABC):
             dataset_metadata_dict["define_dataset_key_sequence"] = (
                 self.get_dataset_key_sequence(dataset_name)
             )
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
         logger.info(f"Extracted domain metadata = {dataset_metadata_dict}")
         return dataset_metadata_dict
@@ -169,7 +221,7 @@ class BaseDefineXMLReader(ABC):
             domain_metadata_dict["define_dataset_key_sequence"] = (
                 self.get_domain_key_sequence(domain_name)
             )
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
         logger.info(f"Extracted domain metadata = {domain_metadata_dict}")
         return domain_metadata_dict
@@ -196,7 +248,7 @@ class BaseDefineXMLReader(ABC):
                             itemdef[0], itemref, codelist_map, index
                         )
                     )
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
         logger.info(f"Extracted variables metadata = {variables_metadata}")
         return variables_metadata
@@ -271,7 +323,7 @@ class BaseDefineXMLReader(ABC):
                         item_data["type_check"] = vlm.get_type_check_function()
                         item_data["length_check"] = vlm.get_length_check_function()
                         value_level_metadata.append(item_data)
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
         logger.info(f"Extracted value level metadata = {value_level_metadata}")
         return value_level_metadata
@@ -537,7 +589,7 @@ class BaseDefineXMLReader(ABC):
                         for key_variable in key_variables
                         if key_variable[1] not in existing_key_variables
                     ]
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
 
         return [heappop(heap)[1] for _ in range(len(heap))]
@@ -588,7 +640,7 @@ class BaseDefineXMLReader(ABC):
                         for key_variable in key_variables
                         if key_variable[1] not in existing_key_variables
                     ]
-        except ValueError as e:
+        except (ValueError, TypeError) as e:
             raise FailedSchemaValidation(str(e))
 
         return [heappop(heap)[1] for _ in range(len(heap))]
