@@ -333,6 +333,38 @@ class RulesEngine:
         builder = self.get_dataset_builder(rule, dataset_metadata)
         try:
             dataset = builder.get_dataset()
+        except FileNotFoundError as e:
+            if "define.xml" in str(e).lower():
+                rule_id = rule.get("core_id", "unknown")
+                reason = (
+                    f"Rule skipped - Define-XML file not provided. "
+                    f"rule id={rule_id}, dataset={dataset_metadata.name}"
+                )
+                logger.info(
+                    f"Skipped dataset {dataset_metadata.name}. Reason: {reason}"
+                )
+                error_obj = FailedValidationEntity(
+                    dataset=dataset_metadata.name,
+                    error=SkippedReason.OUTSIDE_SCOPE.value,
+                    message=reason,
+                )
+                return [
+                    ValidationErrorContainer(
+                        status=ExecutionStatus.SKIPPED.value,
+                        message=reason,
+                        dataset=dataset_metadata.name,
+                        domain=dataset_metadata.domain
+                        or dataset_metadata.rdomain
+                        or "",
+                        errors=[error_obj],
+                    ).to_representation()
+                ]
+            raise DatasetBuilderError(
+                f"Failed to build dataset for rule validation. "
+                f"Builder: {builder.__class__.__name__}, "
+                f"Dataset: {dataset_metadata.name}, "
+                f"Error: {str(e)}"
+            )
         except Exception as e:
             raise DatasetBuilderError(
                 f"Failed to build dataset for rule validation. "
