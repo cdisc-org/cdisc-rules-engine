@@ -126,7 +126,16 @@ class BaseDefineXMLReader(ABC):
             "KeySequence",
             "Rank",
         }
+        enum_case_map = {
+            ("MethodDef", "Type"): {
+                "computation": "Computation",
+                "imputation": "Imputation",
+                "transpose": "Transpose",
+                "preload": "Preload",
+            },
+        }
         for elem in root.iter():
+            local_name = elem.tag.rsplit("}", 1)[-1]
             empty_attrs = [
                 k
                 for k, v in elem.attrib.items()
@@ -143,17 +152,31 @@ class BaseDefineXMLReader(ABC):
                     f"Removing empty/missing attribute '{k}' from element '{elem.tag}' to prevent OdmlibTypeError"
                 )
                 del elem.attrib[k]
+            for k, v in list(elem.attrib.items()):
+                mapping = enum_case_map.get((local_name, k))
+                if mapping and isinstance(v, str) and v not in mapping.values():
+                    normalized = mapping.get(v.strip().lower())
+                    if normalized:
+                        logger.info(
+                            f"Normalizing attribute '{k}' value '{v}' -> '{normalized}' on '{elem.tag}'"
+                        )
+                        elem.attrib[k] = normalized
 
-        # Remove empty <TranslatedText/> elements (odmlib requires non-empty _content)
-        # and prune any parent <Description> left empty as a result.
+        BaseDefineXMLReader._prune_empty_elements(root)
+
+    @staticmethod
+    def _prune_empty_elements(root) -> None:
+        """
+        Remove empty <TranslatedText/> elements (odmlib requires non-empty _content)
+        and prune any parent <Description> left empty as a result.
+        """
         for parent in root.iter():
-            to_remove = []
-            for child in list(parent):
-                local_name = child.tag.rsplit("}", 1)[-1]
-                if local_name == "TranslatedText" and not (
-                    child.text and not child.text.isspace()
-                ):
-                    to_remove.append(child)
+            to_remove = [
+                child
+                for child in list(parent)
+                if child.tag.rsplit("}", 1)[-1] == "TranslatedText"
+                and not (child.text and not child.text.isspace())
+            ]
             for child in to_remove:
                 logger.info(
                     f"Removing empty '{child.tag}' element to prevent OdmlibRequiredAttributeError"
