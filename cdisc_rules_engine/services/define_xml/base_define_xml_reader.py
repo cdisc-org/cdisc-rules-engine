@@ -119,15 +119,28 @@ class BaseDefineXMLReader(ABC):
         """
         if root is None or not hasattr(root, "iter"):
             return
+        sas_missing_int_attrs = {
+            "OrderNumber",
+            "Length",
+            "SignificantDigits",
+            "KeySequence",
+            "Rank",
+        }
         for elem in root.iter():
             empty_attrs = [
                 k
                 for k, v in elem.attrib.items()
-                if v == "" or (isinstance(v, str) and not v.strip())
+                if v == ""
+                or (isinstance(v, str) and not v.strip())
+                or (
+                    k in sas_missing_int_attrs
+                    and isinstance(v, str)
+                    and v.strip() == "."
+                )
             ]
             for k in empty_attrs:
                 logger.info(
-                    f"Removing empty attribute '{k}' from element '{elem.tag}' to prevent OdmlibTypeError"
+                    f"Removing empty/missing attribute '{k}' from element '{elem.tag}' to prevent OdmlibTypeError"
                 )
                 del elem.attrib[k]
 
