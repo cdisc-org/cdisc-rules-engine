@@ -1,4 +1,4 @@
-from typing import List, Union
+from typing import Any, List, Union
 
 from cdisc_rules_engine.models.dataset.dataset_interface import DatasetInterface
 from cdisc_rules_engine.models.sdtm_dataset_metadata import SDTMDatasetMetadata
@@ -14,8 +14,10 @@ from cdisc_rules_engine.utilities.rule_processor import RuleProcessor
 from cdisc_rules_engine.utilities.utils import (
     replace_pattern_in_list_of_strings,
     get_sided_match_keys,
+    custom_str_conversion,
 )
 from cdisc_rules_engine.exceptions.custom_exceptions import PreprocessingError
+import numpy as np
 import pandas as pd
 
 
@@ -215,8 +217,15 @@ class DatasetPreprocessor:
         is_supplemental, rdomain_dataset = self._classify_dataset(
             left_dataset, self._dataset_metadata
         )
-        has_idvar_keys = "IDVAR" in match_keys or "IDVARVAL" in match_keys
-        if (is_supplemental or rdomain_dataset) and has_idvar_keys:
+        has_idvar_in_data = (
+            "IDVAR" in left_dataset.columns or "IDVARVAL" in left_dataset.columns
+        )
+        has_idvar_keys = bool(
+            match_keys and ("IDVAR" in match_keys or "IDVARVAL" in match_keys)
+        )
+        if (is_supplemental or rdomain_dataset or has_idvar_in_data) and (
+            has_idvar_keys or has_idvar_in_data
+        ):
             return self._merge_rdomain_dataset(
                 left_dataset,
                 left_dataset_domain_name,
@@ -272,6 +281,8 @@ class DatasetPreprocessor:
             relevant_child_records = self._get_relevant_child_records(
                 left_dataset, right_dataset_domain_name
             )
+            if relevant_child_records.empty:
+                return left_dataset
             merged_records = self._merge_with_idvar_logic(
                 relevant_child_records,
                 right_dataset,
@@ -295,6 +306,8 @@ class DatasetPreprocessor:
         self, left_dataset: DatasetInterface, parent_domain: str
     ) -> DatasetInterface:
         if self._dataset_metadata.is_supp and self._dataset_metadata.rdomain:
+            if "RDOMAIN" in left_dataset.columns:
+                return left_dataset[left_dataset["RDOMAIN"] == parent_domain]
             return left_dataset
         if "RDOMAIN" in left_dataset.columns:
             filtered_records = left_dataset[left_dataset["RDOMAIN"] == parent_domain]
@@ -309,13 +322,141 @@ class DatasetPreprocessor:
         right_domain: str,
         match_keys: List[str],
     ) -> pd.DataFrame:
+        match_keys = match_keys or []
         standard_keys = [key for key in match_keys if key not in ["IDVAR", "IDVARVAL"]]
-        has_idvar_keys = "IDVAR" in match_keys or "IDVARVAL" in match_keys
+        has_idvar_keys = (
+            "IDVAR" in match_keys
+            or "IDVARVAL" in match_keys
+            or (
+                "IDVAR" in child_records.columns and "IDVARVAL" in child_records.columns
+            )
+        )
         if standard_keys and has_idvar_keys:
             return self._merge_standard_then_filter_idvar(
                 child_records, parent_dataset, left_domain, right_domain, standard_keys
             )
-        return self._merge_idvar_only(child_records, parent_dataset, right_domain)
+        if has_idvar_keys:
+            return self._merge_idvar_only(child_records, parent_dataset, right_domain)
+        return self._merge_standard_then_filter_idvar(
+            child_records, parent_dataset, left_domain, right_domain, standard_keys
+        )
+
+    def _merge_child_and_parent_subsets(
+        self,
+        child_sub: pd.DataFrame,
+        parent_sub: pd.DataFrame,
+        left_on: List[str],
+        right_on: List[str],
+    ) -> pd.DataFrame:
+        if parent_sub.empty:
+            merged = child_sub.copy()
+            for c in parent_sub.columns:
+                if c not in merged.columns:
+                    merged[c] = None
+            return merged
+
+        # Deduplicate parent on join keys to prevent row multiplication
+        if right_on:
+            parent_dedup = parent_sub.drop_duplicates(subset=right_on)
+        else:
+            parent_dedup = parent_sub.iloc[[0]]
+
+        overlap = [
+            c
+            for c in parent_dedup.columns
+            if c in child_sub.columns and c not in left_on and c not in right_on
+        ]
+        if left_on and right_on and left_on == right_on:
+            merged = child_sub.merge(
+                parent_dedup,
+                on=left_on,
+                how="left",
+                suffixes=("_child", ""),
+            )
+        elif left_on and right_on:
+            merged = child_sub.merge(
+                parent_dedup,
+                left_on=left_on,
+                right_on=right_on,
+                how="left",
+                suffixes=("_child", ""),
+            )
+        else:
+            merged = child_sub.copy()
+            first_row = parent_dedup.iloc[0]
+            for c in parent_dedup.columns:
+                merged[c] = first_row[c]
+            return merged
+
+        for c in overlap:
+            if f"{c}_child" in merged.columns and c in merged.columns:
+                merged[c] = merged[c].combine_first(merged[f"{c}_child"])
+                merged = merged.drop(columns=[f"{c}_child"])
+        return merged
+
+    def _merge_single_idvar_group(
+        self,
+        group: pd.DataFrame,
+        parent_df: pd.DataFrame,
+        idvar: Any,
+        right_domain: str,
+        child_std_keys: List[str],
+        parent_std_keys: List[str],
+    ) -> List[pd.DataFrame]:
+        subsets = []
+        idvar_str = str(idvar).strip()
+        idvar_col = None
+        for candidate in [
+            idvar_str,
+            f"{idvar_str}.{right_domain}",
+            f"{right_domain}.{idvar_str}",
+        ]:
+            if candidate in parent_df.columns:
+                idvar_col = candidate
+                break
+
+        if idvar_col is None or parent_df.empty:
+            g_merged = group.copy()
+            for c in parent_df.columns:
+                if c not in g_merged.columns:
+                    g_merged[c] = None
+            subsets.append(g_merged)
+            return subsets
+
+        is_blank_val = group["IDVARVAL"].isna() | (
+            group["IDVARVAL"].astype(str).str.strip() == ""
+        )
+        group_blank_val = group[is_blank_val]
+        group_non_blank_val = group[~is_blank_val]
+
+        if not group_blank_val.empty:
+            m = self._merge_child_and_parent_subsets(
+                group_blank_val,
+                parent_df,
+                child_std_keys,
+                parent_std_keys,
+            )
+            subsets.append(m)
+
+        if not group_non_blank_val.empty:
+            grp = group_non_blank_val.copy()
+            grp["_norm_idvarval"] = grp["IDVARVAL"].map(custom_str_conversion)
+
+            pdf = parent_df.copy()
+            pdf["_norm_idvarval"] = pdf[idvar_col].map(custom_str_conversion)
+
+            join_child_keys = child_std_keys + ["_norm_idvarval"]
+            join_parent_keys = parent_std_keys + ["_norm_idvarval"]
+
+            m = self._merge_child_and_parent_subsets(
+                grp,
+                pdf,
+                join_child_keys,
+                join_parent_keys,
+            ).drop(columns=["_norm_idvarval"])
+            subsets.append(m)
+
+        return subsets
 
     def _merge_standard_then_filter_idvar(
         self,
@@ -325,29 +466,88 @@ class DatasetPreprocessor:
         right_domain: str,
         standard_keys: List[str],
     ) -> pd.DataFrame:
-        results = []
-        for _, child_row in child_records.iterrows():
-            idvar = child_row.get("IDVAR")
-            idvarval = child_row.get("IDVARVAL")
-            parent_candidates = self._filter_parents_by_standard_keys(
-                parent_dataset, child_row, standard_keys, left_domain, right_domain
+        child_df: pd.DataFrame = (
+            child_records.data if hasattr(child_records, "data") else child_records
+        )
+        parent_df: pd.DataFrame = (
+            parent_dataset.data if hasattr(parent_dataset, "data") else parent_dataset
+        )
+
+        if child_df.empty:
+            return child_df.copy()
+
+        # Map standard keys
+        left_keys = replace_pattern_in_list_of_strings(
+            get_sided_match_keys(standard_keys, "left"), "--", left_domain
+        )
+        right_keys = replace_pattern_in_list_of_strings(
+            get_sided_match_keys(standard_keys, "right"), "--", right_domain
+        )
+
+        valid_keys = [
+            (ck, pk)
+            for ck, pk in zip(left_keys, right_keys)
+            if ck in child_df.columns and pk in parent_df.columns
+        ]
+        child_std_keys = [ck for ck, pk in valid_keys]
+        parent_std_keys = [pk for ck, pk in valid_keys]
+
+        child_work = child_df.copy()
+        child_work["_row_order_id"] = np.arange(len(child_work))
+
+        has_idvar = "IDVAR" in child_work.columns and "IDVARVAL" in child_work.columns
+
+        merged_subsets = []
+
+        if not has_idvar:
+            m = self._merge_child_and_parent_subsets(
+                child_work,
+                parent_df,
+                child_std_keys,
+                parent_std_keys,
             )
-            final_match = None
-            if not parent_candidates.empty and pd.notna(idvar) and pd.notna(idvarval):
-                final_match = self._find_idvar_match_in_candidates(
-                    parent_candidates, idvar, idvarval, right_domain
+            merged_subsets.append(m)
+        else:
+            is_blank_idvar = child_work["IDVAR"].isna() | (
+                child_work["IDVAR"].astype(str).str.strip() == ""
+            )
+            blank_idvar_subset = child_work[is_blank_idvar]
+
+            if not blank_idvar_subset.empty:
+                m = self._merge_child_and_parent_subsets(
+                    blank_idvar_subset,
+                    parent_df,
+                    child_std_keys,
+                    parent_std_keys,
                 )
-            elif not parent_candidates.empty and (pd.isna(idvar) or pd.isna(idvarval)):
-                final_match = parent_candidates.iloc[0]
-            if final_match is not None:
-                merged_record = {**child_row.to_dict(), **final_match.to_dict()}
-            else:
-                merged_record = child_row.to_dict()
-                for col in parent_dataset.columns:
-                    if col not in merged_record:
-                        merged_record[col] = None
-            results.append(merged_record)
-        return pd.DataFrame.from_records(results)
+                merged_subsets.append(m)
+
+            non_blank_idvar_subset = child_work[~is_blank_idvar]
+            if not non_blank_idvar_subset.empty:
+                for idvar, group in non_blank_idvar_subset.groupby("IDVAR", sort=False):
+                    merged_subsets.extend(
+                        self._merge_single_idvar_group(
+                            group,
+                            parent_df,
+                            idvar,
+                            right_domain,
+                            child_std_keys,
+                            parent_std_keys,
+                        )
+                    )
+
+        result_df = pd.concat(merged_subsets, ignore_index=True)
+        result_df = (
+            result_df.sort_values("_row_order_id")
+            .drop(columns=["_row_order_id"])
+            .reset_index(drop=True)
+        )
+
+        for c in parent_df.columns:
+            if c not in result_df.columns:
+                result_df[c] = None
+
+        return result_df
 
     def _filter_parents_by_standard_keys(
         self,
@@ -462,24 +662,9 @@ class DatasetPreprocessor:
         parent_dataset: DatasetInterface,
         right_domain: str,
     ) -> pd.DataFrame:
-        results = []
-        for _, child_row in child_records.iterrows():
-            idvar = child_row.get("IDVAR")
-            idvarval = child_row.get("IDVARVAL")
-            parent_match = None
-            if pd.notna(idvar) and pd.notna(idvarval):
-                parent_match = self._find_idvar_match_in_candidates(
-                    parent_dataset.data, idvar, idvarval, right_domain
-                )
-            if parent_match is not None:
-                merged_record = {**child_row.to_dict(), **parent_match.to_dict()}
-            else:
-                merged_record = child_row.to_dict()
-                for col in parent_dataset.columns:
-                    if col not in merged_record:
-                        merged_record[col] = None
-            results.append(merged_record)
-        return pd.DataFrame.from_records(results)
+        return self._merge_standard_then_filter_idvar(
+            child_records, parent_dataset, "", right_domain, []
+        )
 
     def _update_dataset_with_merged_records(
         self,
