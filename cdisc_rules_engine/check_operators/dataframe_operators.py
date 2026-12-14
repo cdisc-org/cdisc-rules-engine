@@ -236,7 +236,7 @@ class DataframeType(BaseType):
             "numeric"  -> compared numerically when both values can be cast to
                           numbers; otherwise compared as-is (string comparison)
         """
-        target_val = row[target]
+        target_val = row.get(target, None)
         comparison_val = self._resolve_comparison_data(
             row, comparator, value_is_literal, value_is_reference
         )
@@ -1252,7 +1252,17 @@ class DataframeType(BaseType):
     @type_operator(FIELD_DATAFRAME)
     def invalid_date(self, other_value):
         target = other_value.get("target")
-        results = ~vectorized_is_valid(self.value[target])
+        series = self.value[target]
+        if series.empty:
+            return self.value.convert_to_series(
+                pd.Series([], index=series.index, dtype=bool)
+            )
+        try:
+            non_null_unique = series.dropna().unique()
+            val_map = {val: not is_valid_date(val) for val in non_null_unique}
+            results = series.map(val_map).fillna(True).astype(bool)
+        except TypeError:
+            results = ~vectorized_is_valid(series)
         return self.value.convert_to_series(results)
 
     @log_operator_execution

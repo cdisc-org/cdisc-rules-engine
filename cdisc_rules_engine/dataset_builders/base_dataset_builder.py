@@ -258,6 +258,12 @@ class BaseDatasetBuilder:
             replacement_domain = self.dataset_metadata.domain or ""
             var["name"] = var["name"].replace("--", replacement_domain)
 
+        if not variables:
+            import pandas as pd
+
+            df = pd.DataFrame(columns=["library_variable_name"])
+            return self.dataset_implementation(df)
+
         dataset = self.dataset_implementation.from_records(variables)
         dataset.data = dataset.data.add_prefix("library_variable_")
         return dataset

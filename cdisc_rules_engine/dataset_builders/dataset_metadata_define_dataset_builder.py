@@ -123,6 +123,19 @@ class DatasetMetadataDefineDatasetBuilder(BaseDatasetBuilder):
             dataset_df["ap_suffix"] = ""
         return self.dataset_implementation(dataset_df[dataset_col_order])
 
+    def _get_dataset_columns(self, dataset_metadata):
+        if dataset_metadata.first_record:
+            return list(dataset_metadata.first_record.keys())
+        try:
+            var_meta = self.data_service.get_variables_metadata(
+                dataset_name=dataset_metadata.name
+            )
+            if "variable_name" in var_meta:
+                return var_meta["variable_name"].to_list()
+        except Exception:
+            pass
+        return []
+
     def _get_dataset_dataframe(self):
         dataset_col_order = [
             "dataset_size",
@@ -149,12 +162,9 @@ class DatasetMetadataDefineDatasetBuilder(BaseDatasetBuilder):
                     ds_metadata.data["dataset_domain"] = getattr(
                         dataset_metadata, "domain", None
                     )
-                    if dataset_metadata.first_record:
-                        ds_metadata.data["dataset_columns"] = [
-                            list(dataset_metadata.first_record.keys())
-                        ]
-                    else:
-                        ds_metadata.data["dataset_columns"] = [[]]
+                    ds_metadata.data["dataset_columns"] = [
+                        self._get_dataset_columns(dataset_metadata)
+                    ]
                 except Exception as e:
                     logger.trace(e)
                     logger.error(f"Error: {e}. Error message: {str(e)}")

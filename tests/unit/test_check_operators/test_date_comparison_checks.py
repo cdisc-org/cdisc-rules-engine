@@ -951,3 +951,37 @@ def test_date_greater_than_same_date_different_precision(
         {"target": "target", "comparator": comparator}
     )
     assert result.equals(df.convert_to_series(expected_result))
+
+
+def test_invalid_date_extended():
+    """
+    Unit test for invalid_date check operator covering:
+    - deduplicated caching
+    - missing values (None)
+    - empty series
+    - malformed values
+    """
+    df = PandasDataset.from_dict(
+        {
+            "target": [
+                "2023-01-01",
+                "2023-01-01",  # duplicate valid
+                "invalid-date",
+                "invalid-date",  # duplicate invalid
+                None,  # None
+                "2023-06-15T12:30:00",
+                "not-a-date",
+            ]
+        }
+    )
+    dataframe_type = DataframeType({"value": df})
+    result = dataframe_type.invalid_date({"target": "target"})
+    expected = [False, False, True, True, True, False, True]
+    assert result.tolist() == expected
+
+    # Test empty dataset
+    empty_df = PandasDataset.from_dict({"target": []})
+    empty_dt = DataframeType({"value": empty_df})
+    empty_res = empty_dt.invalid_date({"target": "target"})
+    assert len(empty_res) == 0
+    assert empty_res.dtype == bool

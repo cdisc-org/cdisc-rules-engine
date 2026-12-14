@@ -46,7 +46,16 @@ class SDTMDatasetMetadata(DatasetMetadata):
 
     @property
     def rdomain(self) -> Union[str, None]:
-        return (self.first_record or {}).get("RDOMAIN", None) if self.is_supp else None
+        if not self.is_supp:
+            return None
+        first_rdomain = (self.first_record or {}).get("RDOMAIN", None)
+        if first_rdomain:
+            return first_rdomain
+        if self.name.startswith("SUPP") and len(self.name) > 4:
+            return self.name[4:]
+        if self.name.startswith("SQ") and len(self.name) > 2:
+            return self.name[2:]
+        return None
 
     @property
     def is_supp(self) -> bool:
@@ -59,9 +68,9 @@ class SDTMDatasetMetadata(DatasetMetadata):
     def unsplit_name(self) -> str:
         if self.domain:
             return self.domain
-        if self.name.startswith("SUPP"):
+        if self.name.startswith("SUPP") and self.rdomain:
             return f"SUPP{self.rdomain}"
-        if self.name.startswith("SQ"):
+        if self.name.startswith("SQ") and self.rdomain:
             return f"SQ{self.rdomain}"
         return self.name
 

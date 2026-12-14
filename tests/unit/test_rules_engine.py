@@ -11,7 +11,10 @@ from conftest import get_matches_regex_pattern_rule
 from cdisc_rules_engine.constants.classes import GENERAL_OBSERVATIONS_CLASS
 from cdisc_rules_engine.constants.rule_constants import ALL_KEYWORD
 from cdisc_rules_engine.models.sdtm_dataset_metadata import SDTMDatasetMetadata
-from cdisc_rules_engine.enums.execution_status import ExecutionStatus
+from cdisc_rules_engine.enums.execution_status import (
+    ExecutionStatus,
+    SkippedReason,
+)
 from cdisc_rules_engine.enums.variable_roles import VariableRoles
 from cdisc_rules_engine.models.rule_conditions import ConditionCompositeFactory
 from cdisc_rules_engine.rules_engine import RulesEngine
@@ -2599,3 +2602,97 @@ def test_validate_variables_order_against_library_metadata(
             ],
         }
     ]
+
+
+def test_validate_single_dataset_empty_dataframe_skips_cleanly():
+    """
+    Ensure an empty DataFrame (0 rows) skips execution cleanly with EMPTY_DATASET
+    and does not trigger execution error cascades.
+    """
+    empty_df = PandasDataset(pd.DataFrame(columns=["USUBJID", "DOMAIN", "AETERM"]))
+    dataset_metadata = SDTMDatasetMetadata(
+        name="AE",
+        first_record={},
+        filename="ae.xpt",
+        full_path="study/ae.xpt",
+    )
+    rule = {
+        "core_id": "CORE-000001",
+        "rule_type": "Record Data",
+        "standards": [],
+        "domains": {"Include": [ALL_KEYWORD]},
+        "conditions": ConditionCompositeFactory.get_condition_composite(
+            {
+                "all": [
+                    {
+                        "name": "get_dataset",
+                        "operator": "empty",
+                        "value": {"target": "AETERM"},
+                    }
+                ]
+            }
+        ),
+        "actions": [
+            {
+                "name": "generate_dataset_error_objects",
+                "params": {"message": "AETERM is empty"},
+            }
+        ],
+    }
+    engine = RulesEngine(standard="sdtmig")
+    with (
+        patch(
+            "cdisc_rules_engine.services.data_services.LocalDataService.get_dataset",
+            return_value=empty_df,
+        ),
+        patch(
+            "cdisc_rules_engine.services.data_services.LocalDataService.get_raw_dataset_metadata",
+            return_value=dataset_metadata,
+        ),
+    ):
+        result = engine.validate_single_dataset(rule, dataset_metadata)
+
+    assert len(result) == 1
+    assert result[0]["executionStatus"] == ExecutionStatus.SKIPPED.value
+    assert result[0]["errors"][0]["error"] == SkippedReason.EMPTY_DATASET.value
+
+
+def test_collapse_to_study_result_prioritizes_issues_over_errors_and_skips():
+    """
+    Ensure _collapse_to_study_result isolates per-dataset errors/skips
+    so that conformance issues reported on valid datasets are preserved.
+    """
+    engine = RulesEngine(standard="sdtmig")
+    results = {
+        "SUPPAE": [
+            {
+                "executionStatus": ExecutionStatus.SKIPPED.value,
+                "dataset": "SUPPAE",
+                "message": "Dataset skipped - Dataset is empty",
+                "errors": [{"error": "Empty dataset"}],
+            }
+        ],
+        "ERROR_DS": [
+            {
+                "executionStatus": ExecutionStatus.EXECUTION_ERROR.value,
+                "dataset": "ERROR_DS",
+                "message": "Evaluation dataset failed to build",
+                "errors": [],
+            }
+        ],
+        "AE": [
+            {
+                "executionStatus": ExecutionStatus.ISSUE_REPORTED.value,
+                "dataset": "AE",
+                "message": "Rule violation found",
+                "errors": [{"dataset": "AE", "row": 1}],
+            }
+        ],
+    }
+    collapsed = engine._collapse_to_study_result(results)
+    assert "study" in collapsed
+    assert len(collapsed["study"]) == 1
+    assert (
+        collapsed["study"][0]["executionStatus"] == ExecutionStatus.ISSUE_REPORTED.value
+    )
+    assert collapsed["study"][0]["dataset"] == "AE"

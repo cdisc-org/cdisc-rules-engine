@@ -67,7 +67,7 @@ def is_valid_date(date_string: str) -> bool:
             # will not parse with isoparse
             return date_regex.match(date_string) is not None
         else:
-            logger.error(
+            logger.debug(
                 f"Error with date parsing: {str(e)}, "
                 f"traceback: {traceback.format_exc()}"
             )
