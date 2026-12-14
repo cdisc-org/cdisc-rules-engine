@@ -1394,3 +1394,175 @@ def test_relrec_processed_correctly_with_others(rule_with_specific_supp):
     # relrec preprocessing did not change data
     assert result.data.shape[0] == 2
     assert all(result.data == relrec_ds.data)
+
+
+@patch("cdisc_rules_engine.services.data_services.DummyDataService.get_dataset")
+def test_child_merge_supp_with_only_usubjid_match_key_avoids_cartesian_explosion(
+    mock_get_dataset: MagicMock,
+):
+    """
+    CORE-000206 / CORE-000916 specify match_key: ['USUBJID'] with child: True.
+    Verify that DatasetPreprocessor matches on IDVARVAL == parent[IDVAR] instead
+    of producing an O(N*M) Cartesian product on USUBJID alone.
+    """
+    # 2 subjects x 5 rows in SUPPLB = 10 rows
+    supp_rows = []
+    for s in ["SUBJ01", "SUBJ02"]:
+        for seq in range(1, 6):
+            supp_rows.append(
+                {
+                    "USUBJID": s,
+                    "RDOMAIN": "LB",
+                    "IDVAR": "LBSEQ",
+                    "IDVARVAL": str(seq),
+                    "QNAM": "LBMETH",
+                    "QVAL": f"METHOD_{seq}",
+                }
+            )
+    supp_dataset = PandasDataset(pd.DataFrame(supp_rows))
+
+    # 2 subjects x 10 rows in LB = 20 rows
+    lb_rows = []
+    for s in ["SUBJ01", "SUBJ02"]:
+        for seq in range(1, 11):
+            lb_rows.append(
+                {
+                    "USUBJID": s,
+                    "LBSEQ": float(seq),
+                    "LBTEST": f"TEST_{seq}",
+                    "LBORRES": f"RES_{seq}",
+                }
+            )
+    lb_dataset = PandasDataset(pd.DataFrame(lb_rows))
+    mock_get_dataset.return_value = lb_dataset
+
+    # Rule with match_key: ['USUBJID'] (CORE-000206 pattern)
+    rule = {
+        "core_id": "CORE-000206",
+        "datasets": [
+            {
+                "domain_name": "SUPP--",
+                "child": True,
+                "wildcard": "**",
+                "match_key": ["USUBJID"],
+            }
+        ],
+        "conditions": ConditionCompositeFactory.get_condition_composite(
+            {
+                "all": [
+                    {
+                        "name": "get_dataset",
+                        "operator": "equal_to",
+                        "value": {"target": "QVAL", "comparator": "METHOD_1"},
+                    }
+                ]
+            }
+        ),
+    }
+
+    data_service = DummyDataService(
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        data=[
+            SDTMDatasetMetadata(
+                first_record={"DOMAIN": "LB"},
+                filename="lb.xpt",
+            )
+        ],
+    )
+    preprocessor = DatasetPreprocessor(
+        supp_dataset,
+        SDTMDatasetMetadata(
+            name="SUPPLB",
+            first_record={"RDOMAIN": "LB"},
+            full_path=os.path.join("path", "supplb.xpt"),
+        ),
+        data_service,
+        InMemoryCacheService(),
+    )
+    result = preprocessor.preprocess(rule)
+
+    # Must retain exactly 10 rows (NOT 10 x 10 = 100 rows Cartesian product)
+    assert len(result.data) == 10
+    assert "LBTEST" in result.data.columns
+    # Check that each child row matched the exact parent row by IDVARVAL == LBSEQ
+    for _, row in result.data.iterrows():
+        expected_seq = int(row["IDVARVAL"])
+        assert row["LBSEQ"] == expected_seq
+        assert row["LBTEST"] == f"TEST_{expected_seq}"
+
+
+@patch("cdisc_rules_engine.services.data_services.DummyDataService.get_dataset")
+def test_child_merge_relrec_prefilters_rdomain(mock_get_dataset: MagicMock):
+    """
+    Verify that relationship/child datasets with multiple RDOMAINs (e.g. RELREC)
+    pre-filter child records by RDOMAIN == parent_domain before merging.
+    """
+    relrec_data = {
+        "USUBJID": ["SUBJ01", "SUBJ01", "SUBJ02"],
+        "RDOMAIN": ["LB", "AE", "LB"],
+        "IDVAR": ["LBSEQ", "AESEQ", "LBSEQ"],
+        "IDVARVAL": ["1", "1", "2"],
+        "RELTYPE": ["ONE", "MANY", "ONE"],
+    }
+    lb_data = {
+        "USUBJID": ["SUBJ01", "SUBJ02"],
+        "LBSEQ": [1, 2],
+        "LBTEST": ["Glucose", "Albumin"],
+    }
+    relrec_dataset = PandasDataset(pd.DataFrame(relrec_data))
+    lb_dataset = PandasDataset(pd.DataFrame(lb_data))
+    mock_get_dataset.return_value = lb_dataset
+
+    rule = {
+        "core_id": "CORE-000916",
+        "datasets": [
+            {
+                "domain_name": "RELREC",
+                "child": True,
+                "wildcard": "**",
+                "match_key": ["USUBJID"],
+            }
+        ],
+        "conditions": ConditionCompositeFactory.get_condition_composite(
+            {
+                "all": [
+                    {
+                        "name": "get_dataset",
+                        "operator": "equal_to",
+                        "value": {"target": "RELTYPE", "comparator": "ONE"},
+                    }
+                ]
+            }
+        ),
+    }
+
+    data_service = DummyDataService(
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+        data=[
+            SDTMDatasetMetadata(
+                first_record={"DOMAIN": "LB"},
+                filename="lb.xpt",
+            )
+        ],
+    )
+    preprocessor = DatasetPreprocessor(
+        relrec_dataset,
+        SDTMDatasetMetadata(
+            name="RELREC",
+            first_record={"DOMAIN": "RELREC"},
+            full_path=os.path.join("path", "relrec.xpt"),
+        ),
+        data_service,
+        InMemoryCacheService(),
+    )
+    result = preprocessor.preprocess(rule)
+
+    # Total rows must remain 3 (2 LB rows merged, 1 AE row preserved without LB pollution)
+    assert len(result.data) == 3
+    lb_rows = result.data[result.data["RDOMAIN"] == "LB"]
+    assert len(lb_rows) == 2
+    assert set(lb_rows["LBTEST"].dropna()) == {"Glucose", "Albumin"}

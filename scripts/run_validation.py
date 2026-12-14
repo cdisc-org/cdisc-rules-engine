@@ -1,7 +1,8 @@
 import itertools
 import time
 from functools import partial
-from multiprocessing import Pool
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing.managers import SyncManager
 from typing import List, Iterable, Callable
 
@@ -146,6 +147,78 @@ def _convert_datasets_to_parquet_if_needed(
         dataset.original_path = file_path
 
 
+def _handle_completed_future(future, rule) -> RuleValidationResult:
+    rule_id = (
+        rule.get("core_id")
+        if isinstance(rule, dict)
+        else getattr(rule, "id", str(rule))
+    )
+    try:
+        return future.result()
+    except BrokenProcessPool as e:
+        engine_logger.error(f"Process pool broken while validating rule {rule_id}: {e}")
+        return RuleValidationResult.from_execution_error(
+            rule,
+            f"Worker process terminated abruptly: {e}",
+        )
+    except Exception as e:
+        engine_logger.error(f"Unexpected error executing rule {rule_id}: {e}")
+        return RuleValidationResult.from_execution_error(
+            rule,
+            str(e),
+        )
+
+
+def _execute_rules_in_process_pool(
+    rules: List[dict],
+    shared_cache,
+    datasets: Iterable[SDTMDatasetMetadata],
+    args: Validation_args,
+    library_metadata: LibraryMetadataContainer,
+    initializer: Callable,
+) -> Iterable[RuleValidationResult]:
+    """
+    Executes rules in parallel using ProcessPoolExecutor with crash supervision.
+    Guarantees that worker crashes (e.g. SIGKILL / OOM) do not hang the runner
+    and instead record a clean EXECUTION_ERROR result for uncompleted rules.
+    """
+    completed_rules = set()
+    rule_list = list(rules)
+    executor = ProcessPoolExecutor(
+        max_workers=args.pool_size,
+        initializer=initializer,
+    )
+    try:
+        futures = {}
+        for idx, rule in enumerate(rule_list):
+            future = executor.submit(
+                validate_single_rule,
+                shared_cache,
+                datasets,
+                args,
+                library_metadata,
+                rule,
+            )
+            futures[future] = (idx, rule)
+
+        try:
+            for future in as_completed(futures):
+                idx, rule = futures[future]
+                completed_rules.add(idx)
+                yield _handle_completed_future(future, rule)
+        except BrokenProcessPool as e:
+            engine_logger.error(f"Process pool terminated abruptly: {e}")
+            for future, (idx, rule) in futures.items():
+                if idx not in completed_rules:
+                    completed_rules.add(idx)
+                    yield RuleValidationResult.from_execution_error(
+                        rule,
+                        f"Worker process crashed: {e}",
+                    )
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def run_validation(args: Validation_args):
     set_log_level(args)
     # fill cache
@@ -206,15 +279,18 @@ def run_validation(args: Validation_args):
             initialize_logger, engine_logger.disabled, engine_logger._logger.level
         )
         # run each rule in a separate process
-        with Pool(args.pool_size, initializer=initializer) as pool:
-            validation_results: Iterable[RuleValidationResult] = pool.imap_unordered(
-                partial(
-                    validate_single_rule, shared_cache, datasets, args, library_metadata
-                ),
+        validation_results: Iterable[RuleValidationResult] = (
+            _execute_rules_in_process_pool(
                 rules,
+                shared_cache,
+                datasets,
+                args,
+                library_metadata,
+                initializer,
             )
-            progress_handler: Callable = get_progress_displayer(args)
-            results = progress_handler(rules, validation_results, results)
+        )
+        progress_handler: Callable = get_progress_displayer(args)
+        results = progress_handler(rules, validation_results, results)
 
         for skipped_rule_id, message in skipped_rule_ids or []:
             engine_logger.info(message)
