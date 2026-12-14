@@ -4,8 +4,15 @@ This module contains unit tests for DatasetMetadataReader class.
 
 import os
 from unittest.mock import patch
+
+import pandas as pd
+import pyreadstat
+import pytest
+
+from cdisc_rules_engine.exceptions.custom_exceptions import InvalidDatasetFormat
 from cdisc_rules_engine.services.datasetxpt_metadata_reader import (
     DatasetXPTMetadataReader,
+    normalize_pyreadstat_encoding,
 )
 
 
@@ -205,3 +212,86 @@ def test_read_empty_dataset_metadata():
         "dataset_name": "",
         "dataset_modification_date": "",
     }
+
+
+def _create_win1252_xpt(tmp_path):
+    """Create a minimal synthetic SAS v5 XPT containing Windows-1252 bytes."""
+    xpt_path = tmp_path / "ae.xpt"
+    df = pd.DataFrame(
+        {
+            "STUDYID": ["SYNTH-001", "SYNTH-001", "SYNTH-001"],
+            "DOMAIN": ["AE", "AE", "AE"],
+            "AETERM": ["Headache", "Dose 5 _g/mL", "Patient_s note"],
+        }
+    )
+    pyreadstat.write_xport(
+        df,
+        str(xpt_path),
+        table_name="AE",
+        file_label="Adverse Events",
+        file_format_version=5,
+    )
+    raw = xpt_path.read_bytes()
+    patched = raw.replace(b"5 _g/mL", b"5 \xb5g/mL").replace(
+        b"Patient_s", b"Patient\x92s"
+    )
+    assert patched != raw
+    xpt_path.write_bytes(patched)
+    return xpt_path
+
+
+@pytest.mark.parametrize(
+    "input_encoding,expected",
+    [
+        ("latin-1", "ISO-8859-1"),
+        ("latin1", "ISO-8859-1"),
+        ("latin_1", "ISO-8859-1"),
+        ("ISO-8859-1", "ISO-8859-1"),
+        ("iso-8859-15", "ISO-8859-15"),
+        ("utf_8", "utf-8"),
+        ("utf8", "utf-8"),
+        ("windows_1252", "cp1252"),
+        ("windows-1252", "cp1252"),
+        ("cp1252", "cp1252"),
+        ("", "utf-8"),
+        ("nonexistent-encoding-xyz", "nonexistent-encoding-xyz"),
+    ],
+)
+def test_normalize_pyreadstat_encoding(input_encoding, expected):
+    assert normalize_pyreadstat_encoding(input_encoding) == expected
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "latin1", "ISO-8859-1", "cp1252"])
+def test_read_metadata_with_encoding_aliases(tmp_path, encoding):
+    xpt_path = _create_win1252_xpt(tmp_path)
+    reader = DatasetXPTMetadataReader(
+        str(xpt_path), file_name="ae.xpt", encoding=encoding
+    )
+    metadata = reader.read()
+    assert metadata["dataset_name"] == "AE"
+    assert metadata["dataset_length"] == 3
+    assert metadata["number_of_variables"] == 3
+
+
+def test_read_metadata_estimate_length_with_latin1_alias(tmp_path):
+    xpt_path = _create_win1252_xpt(tmp_path)
+    with patch.dict(os.environ, {"DATASET_SIZE_THRESHOLD": "1"}):
+        reader = DatasetXPTMetadataReader(
+            str(xpt_path), file_name="ae.xpt", encoding="latin-1"
+        )
+        metadata = reader.read()
+        assert metadata["dataset_name"] == "AE"
+        assert metadata["number_of_variables"] == 3
+
+
+def test_read_metadata_raises_invalid_dataset_format_on_encoding_error(tmp_path):
+    xpt_path = _create_win1252_xpt(tmp_path)
+    reader = DatasetXPTMetadataReader(
+        str(xpt_path), file_name="ae.xpt", encoding="utf-8"
+    )
+    with pytest.raises(InvalidDatasetFormat) as exc_info:
+        reader.read()
+    msg = str(exc_info.value)
+    assert "ae.xpt" in msg
+    assert "utf-8" in msg
+    assert "-e" in msg
