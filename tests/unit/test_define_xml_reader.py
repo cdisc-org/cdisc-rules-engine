@@ -4,6 +4,8 @@ This module contains unit tests for DefineXMLReader class.
 
 from pathlib import Path
 from typing import List
+from unittest.mock import MagicMock
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -22,7 +24,6 @@ from cdisc_rules_engine.services.define_xml.define_xml_reader_2_1 import (
 from cdisc_rules_engine.services.define_xml.define_xml_reader_2_0 import (
     DefineXMLReader20,
 )
-from unittest.mock import MagicMock
 
 resources_path: Path = Path(__file__).parent.parent.joinpath("resources")
 test_define_2_0_file_path: Path = resources_path.joinpath("test_defineV20-SDTM.xml")
@@ -636,3 +637,52 @@ class TestGetExtensibleCodelistMappings:
         result = instance.get_extensible_codelist_mappings()
 
         assert result == {}, "Codelist with None Alias should produce an empty mapping"
+
+
+def test_clean_empty_attributes():
+    """
+    Test that BaseDefineXMLReader.clean_empty_attributes recursively strips
+    empty and whitespace-only attributes from XML elements.
+    """
+    xml_str = """<root a="1" b="" c="   ">
+        <child d="" e="valid">
+            <grandchild f="" g="kept"/>
+        </child>
+    </root>"""
+    elem = ET.fromstring(xml_str)
+    BaseDefineXMLReader.clean_empty_attributes(elem)
+    assert elem.attrib == {"a": "1"}
+    child = elem.find("child")
+    assert child is not None
+    assert child.attrib == {"e": "valid"}
+    grandchild = child.find("grandchild")
+    assert grandchild is not None
+    assert grandchild.attrib == {"g": "kept"}
+
+
+def test_define_xml_with_empty_optional_attributes():
+    """
+    Ensure Define-XML containing empty optional attributes (e.g. IsReferenceData="", CommentOID="")
+    loads successfully without triggering OdmlibTypeError or FailedSchemaValidation.
+    """
+    content = test_define_2_0_file_path.read_text(encoding="utf-8")
+    # Replace valid IsReferenceData="Yes" with empty IsReferenceData="" and add empty CommentOID=""
+    assert 'IsReferenceData="Yes"' in content
+    modified_content = content.replace(
+        'IsReferenceData="Yes"',
+        'IsReferenceData="" CommentOID=""',
+        1,
+    ).encode("utf-8")
+
+    reader = DefineXMLReaderFactory.from_file_contents(modified_content)
+    assert isinstance(reader, DefineXMLReader20)
+
+    # Validate that reader can read study, parse without errors, and extract metadata
+    study = reader.read()
+    assert study is not None
+    domain_meta = reader.extract_domain_metadata("TA")
+    assert domain_meta is not None
+    assert (
+        domain_meta.get("is_reference_data") is None
+        or domain_meta.get("is_reference_data") == ""
+    )
