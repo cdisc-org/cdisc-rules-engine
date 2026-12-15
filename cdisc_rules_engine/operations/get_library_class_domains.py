@@ -18,9 +18,14 @@ class GetLibraryClassDomains(BaseOperation):
         domains = set()
         classes = standard_details.get("classes", [])
 
+        normalized_class = domain_class.casefold() if domain_class else None
+
         for cls in classes:
-            if domain_class and cls.get("name") != domain_class:
+            class_name = cls.get("name") or ""
+
+            if normalized_class and class_name.casefold() != normalized_class:
                 continue
+
             datasets = cls.get("datasets", [])
             for dataset in datasets:
                 domain_name = dataset.get("name")
