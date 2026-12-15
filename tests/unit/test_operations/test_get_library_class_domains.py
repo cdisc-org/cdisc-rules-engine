@@ -1,3 +1,5 @@
+import pytest
+
 from cdisc_rules_engine.config.config import ConfigService
 from cdisc_rules_engine.models.library_metadata_container import (
     LibraryMetadataContainer,
@@ -10,14 +12,30 @@ from cdisc_rules_engine.services.cache import InMemoryCacheService
 from cdisc_rules_engine.services.data_services import LocalDataService
 
 
-def test_get_library_class_domains(operation_params: OperationParams):
+@pytest.mark.parametrize(
+    "metadata_class, domain_class",
+    [
+        ("TRIAL DESIGN", "TRIAL DESIGN"),
+        ("Trial Design", "TRIAL DESIGN"),
+        ("Trial Design", "Trial Design"),
+        ("Trial Design", "trial design"),
+        ("TRIAL DESIGN", "Trial Design"),
+        ("Trial Design", "TrIaL DeSiGn"),
+        ("trial design", "TRIAL DESIGN"),
+    ],
+)
+def test_get_library_class_domains(
+    operation_params: OperationParams,
+    metadata_class: str,
+    domain_class: str,
+):
     """
     Test that get_library_class_domains returns the correct domains for a given class.
     """
     standard_metadata = {
         "classes": [
             {
-                "name": "TRIAL DESIGN",
+                "name": metadata_class,
                 "datasets": [
                     {"name": "TA"},
                     {"name": "TE"},
@@ -47,7 +65,7 @@ def test_get_library_class_domains(operation_params: OperationParams):
 
     operation_params.standard = "sdtmig"
     operation_params.standard_version = "3-4"
-    operation_params.domain_class = "TRIAL DESIGN"
+    operation_params.domain_class = domain_class
 
     cache = InMemoryCacheService.get_instance()
     library_metadata = LibraryMetadataContainer(standard_metadata=standard_metadata)
@@ -155,3 +173,48 @@ def test_get_library_class_domains_empty_class(operation_params: OperationParams
     domains = operation._execute_operation()
 
     assert domains == set(), f"Expected empty set, got: {domains}"
+
+
+@pytest.mark.parametrize(
+    "domain_class, expected_domains",
+    [
+        (None, {"TA", "TE", "AE", "DM", "LB"}),
+        ("", {"TA", "TE", "AE", "DM", "LB"}),
+        ("TRIAL DESIGN", {"TA", "TE"}),
+        ("events", {"AE"}),
+        ("nonexistent", set()),
+    ],
+)
+def test_library_class_domains_edge_cases(
+    domain_class, expected_domains
+):
+    standard_metadata = {
+        "classes": [
+            {
+                "name": "Trial Design",
+                "datasets": [
+                    {"name": "TA"},
+                    {"name": "TE"},
+                ],
+            },
+            {
+                "name": "Events",
+                "datasets": [{"name": "AE"}],
+            },
+            {
+                "datasets": [{"name": "DM"}],
+            },
+            {
+                "name": None,
+                "datasets": [{"name": "LB"}],
+            },
+        ]
+    }
+
+    operation = GetLibraryClassDomains.__new__(
+        GetLibraryClassDomains
+    )
+
+    assert operation._extract_domains(
+        standard_metadata, domain_class
+    ) == expected_domains
