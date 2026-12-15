@@ -53,6 +53,7 @@ from cdisc_rules_engine.utilities.dataset_preprocessor import DatasetPreprocesso
 from cdisc_rules_engine.utilities.rule_processor import RuleProcessor
 from cdisc_rules_engine.utilities.utils import (
     serialize_rule,
+    get_execution_status,
 )
 from cdisc_rules_engine.dataset_builders import builder_factory
 from cdisc_rules_engine.models.external_dictionaries_container import (
@@ -141,7 +142,10 @@ class RulesEngine:
             )
         else:
             total_errors = 0
-            for dataset_metadata in self.data_service.get_datasets():
+            for dataset_metadata in sorted(
+                self.data_service.get_datasets(),
+                key=lambda dataset: dataset.name,
+            ):
                 if (
                     self.max_errors_per_rule
                     and not self.errors_per_dataset_flag
@@ -179,7 +183,10 @@ class RulesEngine:
                     if limit_reached:
                         break
         if rule.get("sensitivity") == Sensitivity.STUDY.value:
-            results = self._collapse_to_study_result(results)
+            results = self._collapse_to_study_result(
+                results, rule.get("core_id", "unknown")
+            )
+
         return results
 
     def _update_total_errors_and_check_limit(
@@ -644,14 +651,69 @@ class RulesEngine:
             status=ExecutionStatus.EXECUTION_ERROR.value,
         )
 
-    def _collapse_to_study_result(self, results: dict) -> dict:
+    def _collapse_to_study_result(
+        self, results: dict, rule_id: str = "unknown"
+    ) -> dict:
         """
-        For study sensitivity rules, collapse all per-dataset results into a single
-        study-level result using the first non-skipped result as the representative.
+        Select one deterministic study-level result using the
+        engine's execution status precedence.
         """
-        for key, dataset_results in results.items():
-            for result in dataset_results:
-                if result.get("executionStatus") != ExecutionStatus.SKIPPED.value:
-                    return {"study": [result]}
-        first_key = next(iter(results))
-        return {"study": results[first_key]}
+        all_results = [
+            (dataset, result)
+            for dataset in sorted(results)
+            for result in results[dataset]
+        ]
+
+        if not all_results:
+            return {"study": []}
+
+        status = get_execution_status([result for _, result in all_results])
+
+        candidates = [
+            (dataset, result)
+            for dataset, result in all_results
+            if get_execution_status([result]) == status
+        ]
+
+        selected_dataset, selected_result = candidates[0]
+
+        inconsistent_datasets = {
+            dataset
+            for dataset, result in candidates
+            if dataset != selected_dataset
+            and self._study_findings(result) != self._study_findings(selected_result)
+        }
+
+        if inconsistent_datasets:
+            datasets = sorted(inconsistent_datasets | {selected_dataset})
+            logger.warning(
+                f"Rule {rule_id}: Inconsistent Study sensitivity "
+                f"findings across datasets {', '.join(datasets)}. "
+                f"Selected result from {selected_dataset}."
+            )
+
+        consolidated = deepcopy(selected_result)
+        consolidated["executionStatus"] = status
+
+        return {"study": [consolidated]}
+
+    @staticmethod
+    def _study_findings(result: dict) -> dict:
+        """
+        Compare findings independently of dataset attribution.
+        """
+        errors = result.get("errors", [])
+
+        return {
+            "message": result.get("message"),
+            "variables": result.get("variables", []),
+            "error_count": result.get("original_errors_len", len(errors)),
+            "errors": [
+                {
+                    key: value
+                    for key, value in error.items()
+                    if key not in ("dataset", "row")
+                }
+                for error in errors
+            ],
+        }
